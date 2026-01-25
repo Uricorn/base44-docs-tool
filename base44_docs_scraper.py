@@ -1,41 +1,48 @@
 #!/usr/bin/env python3
 """
 Base44 Documentation Scraper and Query System
-A comprehensive tool to scrape, store, and query Base44 documentation.
+
+A tool to scrape, store, and query Base44 documentation locally
+using the official llms.txt index from Mintlify.
+
+Version: 2.0.0
 """
+
+__version__ = "2.0.0"
 
 import asyncio
 import sqlite3
 import json
 import re
 import hashlib
-import time
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from typing import List, Dict, Any, Optional, Tuple
 from urllib.parse import urljoin, urlparse
 import logging
 
 import click
+import requests
 from rich.console import Console
 from rich.table import Table
-from rich.progress import Progress, TaskID
+from rich.progress import Progress
 from rich.logging import RichHandler
-from playwright.async_api import async_playwright, Page, Browser
-from bs4 import BeautifulSoup
+from playwright.async_api import async_playwright, Browser
 import html2text
-import markdown
+
+# Optional: Semantic search with sentence transformers
+SEMANTIC_SEARCH_AVAILABLE = False
 try:
     from sentence_transformers import SentenceTransformer
     import numpy as np
     from sklearn.metrics.pairwise import cosine_similarity
     SEMANTIC_SEARCH_AVAILABLE = True
 except ImportError:
-    print("Warning: Sentence transformers not available. Semantic search disabled.")
-    SEMANTIC_SEARCH_AVAILABLE = False
+    pass  # Semantic search disabled, text search still works
 
 # Configuration
 BASE_URL = "https://docs.base44.com"
+LLMS_TXT_URL = f"{BASE_URL}/llms.txt"
 DB_PATH = Path("base44_docs.db")
 CACHE_DIR = Path("cache")
 LOG_LEVEL = logging.INFO
@@ -133,102 +140,116 @@ class Base44DocsScraper:
         conn.commit()
         conn.close()
         
-    async def _extract_links_from_page(self, page):
-        """Extract documentation links from a single page."""
-        return await page.evaluate("""
-            () => {
-                const links = [];
-                
-                // Try multiple selectors for navigation links
-                const selectors = [
-                    'nav a[href]',
-                    'aside a[href]', 
-                    '.sidebar a[href]',
-                    'a[href*="/Getting-Started/"]',
-                    'a[href*="/Guides/"]',
-                    'a[href*="/Integrations/"]',
-                    '[role="navigation"] a[href]',
-                    // Additional selectors for content area links
-                    'main a[href*="/Getting-Started/"]',
-                    'main a[href*="/Guides/"]', 
-                    'main a[href*="/Integrations/"]',
-                    'article a[href*="/Getting-Started/"]',
-                    'article a[href*="/Guides/"]',
-                    'article a[href*="/Integrations/"]'
-                ];
-                
-                const allLinks = new Set();
-                
-                selectors.forEach(selector => {
-                    const elements = document.querySelectorAll(selector);
-                    elements.forEach(link => {
-                        const href = link.getAttribute('href');
-                        const text = link.textContent.trim();
-                        
-                        if (href && !href.startsWith('http') && !href.startsWith('#') && !href.startsWith('mailto:') && href !== '/') {
-                            allLinks.add(JSON.stringify({
-                                url: href,
-                                text: text,
-                                section: href.includes('/Getting-Started/') ? 'Getting started' : 
-                                       href.includes('/Guides/') ? 'Guides' :
-                                       href.includes('/Integrations/') ? 'Integrations' : 'Other'
-                            }));
-                        }
-                    });
-                });
-                
-                return Array.from(allLinks).map(linkStr => JSON.parse(linkStr));
-            }
-        """)
+    def _parse_llms_txt(self, content: str) -> List[Dict[str, Any]]:
+        """Parse the llms.txt file and extract page information."""
+        pages = []
         
+        # Pattern to match markdown links: - [Title](URL): Description
+        # The URL may end with .md which we need to handle
+        pattern = r'- \[([^\]]+)\]\(([^)]+)\)(?::\s*(.*))?'
+        
+        for line in content.split('\n'):
+            match = re.match(pattern, line.strip())
+            if match:
+                title = match.group(1).strip()
+                url = match.group(2).strip()
+                description = match.group(3).strip() if match.group(3) else ""
+                
+                # Remove .md extension from URL if present
+                if url.endswith('.md'):
+                    url = url[:-3]
+                
+                # Ensure URL is absolute (resolve relative URLs)
+                if not url.startswith('http'):
+                    url = urljoin(self.base_url, url)
+                
+                # Extract section from URL path
+                parsed = urlparse(url)
+                path_parts = parsed.path.strip('/').split('/')
+                section = path_parts[0] if path_parts else ""
+                subsection = '/'.join(path_parts[1:]) if len(path_parts) > 1 else ""
+                
+                # Convert section slug to readable name
+                section_name = section.replace('-', ' ').replace('and', '&').title() if section else ""
+                
+                pages.append({
+                    'url': url,
+                    'title': title,
+                    'description': description,
+                    'section': section_name,
+                    'section_slug': section,
+                    'subsection': subsection.replace('-', ' ').replace('/', ' > ') if subsection else ""
+                })
+        
+        return pages
+    
+    def fetch_llms_txt(self) -> Optional[str]:
+        """Fetch the llms.txt file from the documentation site."""
+        try:
+            logger.info(f"Fetching documentation index from {LLMS_TXT_URL}")
+            response = requests.get(LLMS_TXT_URL, timeout=30)
+            response.raise_for_status()
+            return response.text
+        except requests.RequestException as e:
+            logger.error(f"Failed to fetch llms.txt: {e}")
+            return None
+    
+    def discover_pages_from_llms_txt(self) -> List[Dict[str, Any]]:
+        """Discover all documentation pages from llms.txt."""
+        content = self.fetch_llms_txt()
+        if not content:
+            logger.error("Could not fetch llms.txt - falling back to empty list")
+            return []
+        
+        pages = self._parse_llms_txt(content)
+        logger.info(f"Discovered {len(pages)} pages from llms.txt")
+        
+        # Log section breakdown
+        sections = {}
+        for page in pages:
+            section = page['section'] or 'Other'
+            sections[section] = sections.get(section, 0) + 1
+        
+        for section, count in sorted(sections.items()):
+            logger.info(f"  {section}: {count} pages")
+        
+        return pages
+    
     async def discover_all_pages(self) -> List[str]:
-        """Discover all documentation pages by crawling the navigation and section pages."""
-        async with async_playwright() as p:
-            browser = await p.chromium.launch(headless=True)
-            page = await browser.new_page()
-            
-            discovered_urls = set()
-            
-            try:
-                logger.info(f"Discovering pages from {self.base_url}")
-                
-                # Pages to check for links
-                pages_to_check = [
-                    self.base_url,
-                    f"{self.base_url}/Getting-Started/Quick-start-guide", 
-                    f"{self.base_url}/Guides/Design",
-                    f"{self.base_url}/Integrations/Introduction-to-integrations"
-                ]
-                
-                for check_url in pages_to_check:
-                    try:
-                        await page.goto(check_url, wait_until="networkidle")
-                        logger.info(f"Checking for links on: {check_url}")
-                        
-                        links = await self._extract_links_from_page(page)
-                        for link in links:
-                            full_url = urljoin(self.base_url, link['url'])
-                            discovered_urls.add(full_url)
-                            
-                    except Exception as e:
-                        logger.warning(f"Failed to check {check_url}: {e}")
-                        continue
-                
-                # Add the homepage
-                discovered_urls.add(self.base_url)
-                
-                # Convert to list and remove duplicates while preserving order
-                unique_urls = list(discovered_urls)
-                
-                logger.info(f"Discovered {len(unique_urls)} pages")
-                return unique_urls
-                
-            finally:
-                await browser.close()
+        """Discover all documentation pages from llms.txt."""
+        pages = self.discover_pages_from_llms_txt()
+        
+        if not pages:
+            logger.error("Could not fetch llms.txt - cannot discover pages")
+            return []
+        
+        # Store page metadata for later use
+        self._discovered_pages = {p['url']: p for p in pages}
+        return [p['url'] for p in pages]
+    
+    def _extract_section_from_url(self, url: str) -> Tuple[str, str]:
+        """Extract section and subsection from a URL."""
+        parsed = urlparse(url)
+        path_parts = parsed.path.strip('/').split('/')
+        
+        if not path_parts or path_parts[0] == '':
+            return '', ''
+        
+        section_slug = path_parts[0]
+        subsection = '/'.join(path_parts[1:]) if len(path_parts) > 1 else ''
+        
+        # Convert slug to readable name
+        section_name = section_slug.replace('-', ' ').replace('and', '&').title()
+        subsection_name = subsection.replace('-', ' ').replace('/', ' > ') if subsection else ''
+        
+        return section_name, subsection_name
     
     async def scrape_page(self, browser: Browser, url: str) -> Optional[Dict[str, Any]]:
         """Scrape a single page and extract content."""
         page = await browser.new_page()
+        
+        # Check if we have metadata from llms.txt
+        llms_metadata = getattr(self, '_discovered_pages', {}).get(url, {})
         
         try:
             await page.goto(url, wait_until="networkidle", timeout=30000)
@@ -265,30 +286,12 @@ class Base44DocsScraper:
                     // Get HTML content for processing
                     const htmlContent = mainContent?.innerHTML || '';
                     
-                    // Extract section information from URL or content
-                    const url = window.location.pathname;
-                    let section = '';
-                    let subsection = '';
-                    
-                    if (url.includes('/Getting-Started/')) {
-                        section = 'Getting started';
-                        subsection = url.split('/Getting-Started/')[1]?.replace(/-/g, ' ') || '';
-                    } else if (url.includes('/Guides/')) {
-                        section = 'Guides';
-                        subsection = url.split('/Guides/')[1]?.replace(/-/g, ' ') || '';
-                    } else if (url.includes('/Integrations/')) {
-                        section = 'Integrations';
-                        subsection = url.split('/Integrations/')[1]?.replace(/-/g, ' ') || '';
-                    }
-                    
                     return {
                         title: title,
                         content: textContent,
                         html: htmlContent,
                         metaDescription: metaDesc,
-                        section: section,
-                        subsection: subsection,
-                        wordCount: textContent.split(/\s+/).length,
+                        wordCount: textContent.split(/\\s+/).length,
                         url: window.location.href
                     };
                 }
@@ -306,16 +309,31 @@ class Base44DocsScraper:
                 (content_data['content'] + content_data['title']).encode()
             ).hexdigest()
             
+            # Use llms.txt metadata if available, otherwise extract from URL
+            if llms_metadata:
+                section = llms_metadata.get('section', '')
+                subsection = llms_metadata.get('subsection', '')
+                # Use llms.txt title if page title is generic
+                title = content_data['title']
+                if not title or title == 'Base44' or len(title) < 3:
+                    title = llms_metadata.get('title', content_data['title'])
+                # Use description from llms.txt if no meta description
+                meta_desc = content_data['metaDescription'] or llms_metadata.get('description', '')
+            else:
+                section, subsection = self._extract_section_from_url(url)
+                title = content_data['title']
+                meta_desc = content_data['metaDescription']
+            
             return {
                 'url': url,
-                'title': content_data['title'],
+                'title': title,
                 'content': content_data['content'],
                 'markdown_content': markdown_content,
                 'raw_html': content_data['html'],
                 'content_hash': content_hash,
-                'meta_description': content_data['metaDescription'],
-                'section': content_data['section'],
-                'subsection': content_data['subsection'],
+                'meta_description': meta_desc,
+                'section': section,
+                'subsection': subsection,
                 'word_count': content_data['wordCount']
             }
             
@@ -334,7 +352,7 @@ class Base44DocsScraper:
         cursor.execute("""
             INSERT INTO scraping_sessions (id, started_at, status)
             VALUES (?, ?, 'running')
-        """, (self.session_id, datetime.now()))
+        """, (self.session_id, str(datetime.now())))
         conn.commit()
         
         stats = {'total': 0, 'new': 0, 'updated': 0, 'unchanged': 0, 'errors': 0}
@@ -344,20 +362,35 @@ class Base44DocsScraper:
             urls = await self.discover_all_pages()
             stats['total'] = len(urls)
             
+            console.print(f"\n[bold]Starting scrape of {len(urls)} pages...[/bold]\n")
+            
             async with async_playwright() as p:
                 browser = await p.chromium.launch(headless=True)
                 
-                with Progress() as progress:
-                    task = progress.add_task("[green]Scraping pages...", total=len(urls))
+                with Progress(
+                    "[progress.description]{task.description}",
+                    "[progress.percentage]{task.percentage:>3.0f}%",
+                    "({task.completed}/{task.total})",
+                    console=console,
+                    transient=False,
+                ) as progress:
+                    task = progress.add_task("[green]Scraping...", total=len(urls))
                     
-                    for url in urls:
+                    for i, url in enumerate(urls):
+                        # Show which page we're on
+                        short_url = url.replace(self.base_url, "")[:50]
+                        progress.update(task, description=f"[green]{short_url}")
+                        
                         try:
-                            progress.update(task, description=f"[green]Scraping: {url}")
+                            # Scrape the page with timeout
+                            page_data = await asyncio.wait_for(
+                                self.scrape_page(browser, url),
+                                timeout=30.0  # 30 second timeout per page
+                            )
                             
-                            # Scrape the page
-                            page_data = await self.scrape_page(browser, url)
                             if not page_data:
                                 stats['errors'] += 1
+                                progress.advance(task)
                                 continue
                             
                             # Check if page exists and has changed
@@ -365,6 +398,8 @@ class Base44DocsScraper:
                                 SELECT id, content_hash FROM pages WHERE url = ?
                             """, (url,))
                             existing = cursor.fetchone()
+                            
+                            now = str(datetime.now())
                             
                             if existing:
                                 page_id, old_hash = existing
@@ -380,9 +415,9 @@ class Base44DocsScraper:
                                     """, (
                                         page_data['title'], page_data['content'],
                                         page_data['content_hash'], page_data['raw_html'],
-                                        datetime.now(), page_data['section'],
+                                        now, page_data['section'],
                                         page_data['subsection'], page_data['meta_description'],
-                                        page_data['word_count'], datetime.now(), page_id
+                                        page_data['word_count'], now, page_id
                                     ))
                                     stats['updated'] += 1
                                     
@@ -392,7 +427,7 @@ class Base44DocsScraper:
                                     # Just update last_checked
                                     cursor.execute("""
                                         UPDATE pages SET last_checked = ? WHERE id = ?
-                                    """, (datetime.now(), page_id))
+                                    """, (now, page_id))
                                     stats['unchanged'] += 1
                             else:
                                 # Insert new page
@@ -411,13 +446,22 @@ class Base44DocsScraper:
                             
                             conn.commit()
                             
+                        except asyncio.TimeoutError:
+                            logger.warning(f"Timeout scraping {url} - skipping")
+                            stats['errors'] += 1
                         except Exception as e:
                             logger.error(f"Error processing {url}: {e}")
                             stats['errors'] += 1
                         
                         progress.advance(task)
+                        
+                        # Log progress every 10 pages
+                        if (i + 1) % 10 == 0:
+                            logger.info(f"Progress: {i + 1}/{len(urls)} pages (new: {stats['new']}, errors: {stats['errors']})")
                 
                 await browser.close()
+            
+            console.print(f"\n[green]Scraping complete![/green]")
             
             # Update session status
             cursor.execute("""
@@ -425,7 +469,7 @@ class Base44DocsScraper:
                     completed_at = ?, pages_found = ?, pages_updated = ?,
                     pages_new = ?, status = 'completed'
                 WHERE id = ?
-            """, (datetime.now(), stats['total'], stats['updated'], stats['new'], self.session_id))
+            """, (str(datetime.now()), stats['total'], stats['updated'], stats['new'], self.session_id))
             conn.commit()
             
         except Exception as e:
@@ -675,6 +719,7 @@ class Base44DocsScraper:
 
 # CLI Interface
 @click.group()
+@click.version_option(version=__version__, prog_name="base44-docs-scraper")
 def cli():
     """Base44 Documentation Scraper and Query System."""
     pass
@@ -682,8 +727,9 @@ def cli():
 
 @cli.command()
 @click.option('--force', is_flag=True, help='Force re-scraping all pages')
-def scrape(force):
-    """Scrape Base44 documentation."""
+@click.option('--no-embeddings', is_flag=True, help='Skip generating embeddings')
+def scrape(force, no_embeddings):
+    """Scrape Base44 documentation using llms.txt as the source of truth."""
     scraper = Base44DocsScraper()
     
     if force:
@@ -714,12 +760,45 @@ def scrape(force):
         console.print(table)
         
         # Generate embeddings
-        console.print("\n[blue]Generating embeddings for semantic search...[/blue]")
-        scraper.generate_embeddings()
+        if not no_embeddings:
+            console.print("\n[blue]Generating embeddings for semantic search...[/blue]")
+            scraper.generate_embeddings()
         
     except Exception as e:
         console.print(f"[red]Scraping failed: {e}[/red]")
         raise
+
+
+@cli.command()
+def index():
+    """Show the documentation index from llms.txt without scraping."""
+    scraper = Base44DocsScraper()
+    
+    pages = scraper.discover_pages_from_llms_txt()
+    
+    if not pages:
+        console.print("[red]Could not fetch llms.txt[/red]")
+        return
+    
+    # Group by section
+    by_section = {}
+    for page in pages:
+        section = page['section'] or 'Other'
+        if section not in by_section:
+            by_section[section] = []
+        by_section[section].append(page)
+    
+    console.print(f"\n[bold]Base44 Documentation Index[/bold] ({len(pages)} pages)\n")
+    
+    for section in sorted(by_section.keys()):
+        section_pages = by_section[section]
+        console.print(f"[bold cyan]{section}[/bold cyan] ({len(section_pages)} pages)")
+        
+        for page in section_pages:
+            title = page['title'][:60] + "..." if len(page['title']) > 60 else page['title']
+            console.print(f"  - {title}")
+        
+        console.print()
 
 
 @cli.command()
