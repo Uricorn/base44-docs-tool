@@ -1,5 +1,7 @@
 # Base44 Documentation Tool
 
+(The following is AI Slop - please use responsibly.)
+
 > **Instant, local access to complete Base44 documentation with AI assistant integration**
 
 A tool that scrapes, stores, and queries Base44 documentation locally using the official `llms.txt` index. Perfect for developers, AI assistants, and teams who need fast, reliable access to Base44 docs.
