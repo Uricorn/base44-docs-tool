@@ -13,51 +13,42 @@ case "$1" in
         python3 "$BASE44_DIR/base44_docs_scraper.py" get "$@"
         ;;
     "scrape")
-        python3 "$BASE44_DIR/base44_docs_scraper.py" scrape
+        shift
+        python3 "$BASE44_DIR/base44_docs_scraper.py" scrape "$@"
+        ;;
+    "index")
+        python3 "$BASE44_DIR/base44_docs_scraper.py" index
         ;;
     "stats")
         python3 "$BASE44_DIR/base44_docs_scraper.py" stats
         ;;
     "serve")
+        shift
         python3 "$BASE44_DIR/base44_docs_scraper.py" serve "$@"
-        ;;
-    "update")
-        python3 "$BASE44_DIR/update_scheduler.py" --run-once
         ;;
     "demo")
         python3 "$BASE44_DIR/example_usage.py"
         ;;
-    "ai-search")
-        shift
-        python3 "$BASE44_DIR/ai_helper.py" smart-search "$@"
-        ;;
-    "ai-answer")
-        shift
-        python3 "$BASE44_DIR/ai_helper.py" quick-answer "$@"
-        ;;
     "help"|"-h"|"--help"|"")
-        echo "Base44 Documentation Quick Access"
+        echo "Base44 Documentation Tool v2.0.0"
         echo ""
         echo "Usage: b44 <command> [options]"
         echo ""
         echo "Commands:"
-        echo "  search, s <query>     Quick search documentation"
+        echo "  search, s <query>     Search documentation"
         echo "  get, g <url>          Get specific page content"
         echo "  scrape                Scrape/update documentation"
+        echo "  index                 Show documentation index"
         echo "  stats                 Show database statistics"
         echo "  serve                 Start API server"
-        echo "  update                Run one-time update"
         echo "  demo                  Run feature demonstration"
-        echo "  ai-search <query>     AI-optimized search with context"
-        echo "  ai-answer <query>     Get formatted AI-ready answer"
         echo "  help                  Show this help"
         echo ""
         echo "Examples:"
         echo "  b44 search authentication"
-        echo "  b44 s \"API key\" -s Integrations"
-        echo "  b44 get /Getting-Started/FAQ"
-        echo "  b44 ai-answer \"How to setup Google login?\""
-        echo "  b44 serve --port 8001"
+        echo "  b44 search \"API key\" --section Integrations"
+        echo "  b44 get /Getting-Started/Quick-start-guide"
+        echo "  b44 scrape --no-embeddings"
         ;;
     *)
         echo "Unknown command: $1"

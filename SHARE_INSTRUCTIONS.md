@@ -1,4 +1,4 @@
-# 🚀 Installation & Setup
+# Installation & Setup
 
 ## Quick Start
 
@@ -7,58 +7,50 @@
 git clone https://github.com/uricorn/base44-docs-tool.git
 cd base44-docs-tool
 
-# One-command setup
-python3 setup.py
+# Set up virtual environment and install dependencies
+python3 -m venv venv && source venv/bin/activate
+pip install -r requirements.txt
+playwright install chromium
 
-# Start using immediately
+# Scrape documentation
+python3 base44_docs_scraper.py scrape --no-embeddings
+
+# Start using
 ./b44 search "Google login"
-./b44 get "/Getting-Started/FAQ"
-```
-
-## Installation Options
-
-### Option 1: Direct Use (Recommended)
-Clone and use directly in this repository:
-```bash
-git clone https://github.com/uricorn/base44-docs-tool.git
-cd base44-docs-tool
-python3 setup.py
-./b44 search "authentication"
-```
-
-### Option 2: Install in Existing Project
-Add the tool to your existing project:
-```bash
-# In your project directory
-curl -O https://raw.githubusercontent.com/uricorn/base44-docs-tool/main/install-base44-tool.sh
-chmod +x install-base44-tool.sh
-./install-base44-tool.sh
-
-# Tool will be installed in ./base44-tool/
-cd base44-tool
-./b44 search "your query"
 ```
 
 ## What You Get
 
-- ✅ Complete Base44 documentation (25 pages, 24,698 words)
-- ✅ Instant search and query capabilities
-- ✅ AI assistant integration
-- ✅ Automatic updates
-- ✅ Command-line interface
-- ✅ HTTP API server
-- ✅ Zero-maintenance operation
+- 105+ Base44 documentation pages (107,000+ words)
+- Instant search and query capabilities
+- Command-line interface
+- HTTP API server
 
 ## System Requirements
 
-- Python 3.7+
+- Python 3.10+
 - macOS, Linux, or Windows
-- Internet connection (for initial setup and updates)
+- Internet connection (for scraping)
 - ~50MB disk space
+
+## Commands
+
+```bash
+# Search documentation
+./b44 search "authentication"
+
+# Get specific page
+./b44 get "/Getting-Started/Quick-start-guide"
+
+# View stats
+./b44 stats
+
+# Update documentation
+./b44 scrape
+```
 
 ## Support
 
-- 📖 [Full Documentation](README.md)
-- 🤖 [AI Assistant Guide](AI_ASSISTANT_PROMPT.md)
-- 💡 [Usage Examples](USAGE_GUIDE_FOR_AI.md)
-- 🐛 [Issue Tracker](https://github.com/uricorn/base44-docs-tool/issues)
+- [Full Documentation](README.md)
+- [AI Assistant Guide](AI_ASSISTANT_PROMPT.md)
+- [Issue Tracker](https://github.com/uricorn/base44-docs-tool/issues)
