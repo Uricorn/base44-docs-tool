@@ -1,4 +1,15 @@
-# Base44 Documentation Tool
+# Base44 Documentation Tool (Deprecated)
+
+
+## Update: Base44 has launched a MCP for their documentation now!
+More details here:
+https://docs.base44.com/developers/backend/overview/base44-docs-mcp
+
+It performs much better than this, so this is no longer required.
+
+
+
+___________________________________________________________________________________________________________
 
 (The following is AI Slop - please use responsibly.)
 
